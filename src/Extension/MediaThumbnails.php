@@ -41,6 +41,9 @@ class MediaThumbnails extends CMSPlugin implements SubscriberInterface
 
     protected $autoloadLanguage = true;
 
+
+    protected $savepath;
+
     /**
      * An internal flag whether plugin should listen any event.
      *
@@ -174,9 +177,11 @@ class MediaThumbnails extends CMSPlugin implements SubscriberInterface
 
         // Check if we're saving an media file:
         if ($context == 'com_media.file') {
-            $media_files_path = ComponentHelper::getParams('com_media')->get('file_path', 'files');
-            Log::add('media_files_path: ' . $media_files_path, \Joomla\CMS\Log\Log::INFO, 'plg_mediathumbnails');
-            $root_files_path = JPATH_ROOT .'/' . $media_files_path;
+            #$media_files_path = ComponentHelper::getParams('com_media')->get('file_path', 'files');
+            #$media_images_path = ComponentHelper::getParams('com_media')->get('images_path', 'images');
+            #Log::add('media_files_path: ' . $media_files_path, \Joomla\CMS\Log\Log::INFO, 'plg_mediathumbnails');
+            #Log::add('media_images_path: ' . $media_images_path, \Joomla\CMS\Log\Log::INFO, 'plg_mediathumbnails');
+
 
             // We need to preempt the default upload process, check if an image is created, and
             // return false if it can't be to quit the upload process.
@@ -193,17 +198,51 @@ class MediaThumbnails extends CMSPlugin implements SubscriberInterface
             $tmp_name = 'tmp.' . $object->name;
 
             // Create the file:
-            $filename = $this->getAdapter($object->adapter)->createFile($tmp_name, $object->path, $object->data);
+            $adapter = $this->getAdapter($object->adapter);
+            $filename = $adapter->createFile($tmp_name, $object->path, $object->data);
 
             if (!$filename) {
                 throw new GenericDataException(Text::_('PLG_SYSTEM_MEDIATHUMBNAILS_ERROR_FILE_CREATE_FAIL'), 100);
                 return;
             }
 
+            // Build the adapter-relative path
+            $relative_path = trim($object->path, '/');
 
-            $tmp_filepath = $root_files_path . $object->path . '/' . $filename;
+            if ($relative_path !== '') {
+                $relative_path .= '/';
+            }
+
+            $relative_path .= $filename;
+
+            // Initialise full path
+            $tmp_filepath = null;
+
+            try {
+                // Open the file via the adapter
+                $resource = $adapter->getResource($relative_path);
+
+                if (is_resource($resource)) {
+                    // Extract metadata from the stream
+                    $meta = stream_get_meta_data($resource);
+
+                    // This contains the absolute filesystem path
+                    $tmp_filepath = $meta['uri'] ?? null;
+
+                    fclose($resource);
+                }
+            } catch (\Throwable $e) {
+                // If adapter does not support getResource or file is missing
+                $tmp_filepath = null;
+            }
+
+            $this->savepath = dirname($tmp_filepath);
+
+            Log::add('tmp_filepath: ' . $tmp_filepath, \Joomla\CMS\Log\Log::INFO, 'plg_mediathumbnails');
 
             $mime_type = mime_content_type($tmp_filepath);
+            Log::add('mime_type: ' . $mime_type, \Joomla\CMS\Log\Log::INFO, 'plg_mediathumbnails');
+
             // If this is file is audio, image, video or zip, we're done.
             if (
                 strpos($mime_type, 'audio') !== false
@@ -215,7 +254,8 @@ class MediaThumbnails extends CMSPlugin implements SubscriberInterface
                 return;
             }
 
-            $img_filepath = $this->generateThumbnail($root_files_path . $object->path . '/' . $filename);
+            $img_filepath = $this->generateThumbnail($tmp_filepath);
+            #Log::add('img_filepath: ' . $img_filepath, \Joomla\CMS\Log\Log::INFO, 'plg_mediathumbnails');
 
             // Did the image get generated?
             if (file_exists($img_filepath)) {
@@ -224,6 +264,7 @@ class MediaThumbnails extends CMSPlugin implements SubscriberInterface
                 File::delete($tmp_filepath);
                 return;
             } else {
+                Log::add('Something went wrong: ' . $tmp_filepath, \Joomla\CMS\Log\Log::INFO, 'plg_mediathumbnails');
                 // Something went wrong, reject the the upload and warn the user:
                 // (do we really want to rejest the upload???)
                 throw new GenericDataException(Text::_('PLG_SYSTEM_MEDIATHUMBNAILS_ERROR_FILE_THUMB_FAIL'), 100);
@@ -249,40 +290,43 @@ class MediaThumbnails extends CMSPlugin implements SubscriberInterface
         // Check if we're saving an media file:
         if ($context == 'com_media.file') {
 
-            $media_files_path = ComponentHelper::getParams('com_media')->get('file_path', 'files');
-            $root_files_path = JPATH_ROOT .'/' . $media_files_path;
+            #$media_files_path = ComponentHelper::getParams('com_media')->get('file_path', 'files');
+            #$root_files_path = JPATH_ROOT .'/' . $media_files_path;
 
-            $full_path = $root_files_path . $object->path . '/' . $object->name;
+            $tmp_filepath = $this->savepath . '/' . $object->name;
+            Log::add('AFTER: tmp_filepath: ' . $tmp_filepath, \Joomla\CMS\Log\Log::INFO, 'plg_mediathumbnails');
+
 
             $upload_file_permissions = octdec($this->params->get('upload_file_permissions', false));
             $upload_file_group       = $this->params->get('upload_file_group', false);
             $upload_file_owner       = $this->params->get('upload_file_owner', false);
 
-            #Log::add('File uploaded: ' . $full_path, \Joomla\CMS\Log\Log::INFO, 'plg_mediathumbnails');
-            #Log::add('upload_file_permissions BEFORE chmod: ' . fileperms($full_path), \Joomla\CMS\Log\Log::INFO, 'plg_mediathumbnails');
+            #Log::add('File uploaded: ' . $tmp_filepath, \Joomla\CMS\Log\Log::INFO, 'plg_mediathumbnails');
+            #Log::add('upload_file_permissions BEFORE chmod: ' . fileperms($tmp_filepath), \Joomla\CMS\Log\Log::INFO, 'plg_mediathumbnails');
             #Log::add('upload_file_permissions: ' . $upload_file_permissions, \Joomla\CMS\Log\Log::INFO, 'plg_mediathumbnails');
             #Log::add('upload_file_group: ' . $upload_file_group, \Joomla\CMS\Log\Log::INFO, 'plg_mediathumbnails');
             #Log::add('upload_file_owner: ' . $upload_file_owner, \Joomla\CMS\Log\Log::INFO, 'plg_mediathumbnails');
-            #Log::add('upload_file_permissions BEFORE chmod: ' . fileperms($full_path), \Joomla\CMS\Log\Log::INFO, 'plg_mediathumbnails');
+            #Log::add('upload_file_permissions BEFORE chmod: ' . fileperms($tmp_filepath), \Joomla\CMS\Log\Log::INFO, 'plg_mediathumbnails');
 
             // Set the file to our preferred permissions:
             if ($upload_file_permissions) {
-                chmod($full_path, 660);
+                chmod($tmp_filepath, $upload_file_permissions);
             }
 
-            #Log::add('upload_file_permissions AFTER chmod: ' . fileperms($full_path), \Joomla\CMS\Log\Log::INFO, 'plg_mediathumbnails');
+            #Log::add('upload_file_permissions AFTER chmod: ' . fileperms($tmp_filepath), \Joomla\CMS\Log\Log::INFO, 'plg_mediathumbnails');
 
             // Set the file to belong to our preferred group:
             if ($upload_file_group) {
-                chgrp($full_path, $upload_file_group);
+                chgrp($tmp_filepath, $upload_file_group);
             }
 
             // Set the file to belong to our preferred owner:
             if ($upload_file_owner) {
-                chown($full_path, $upload_file_owner);
+                chown($tmp_filepath, $upload_file_owner);
             }
 
-            $mime_type = mime_content_type($full_path);
+            $mime_type = mime_content_type($tmp_filepath);
+            Log::add('mime_type: ' . $mime_type, \Joomla\CMS\Log\Log::INFO, 'plg_mediathumbnails');
             // If this is file is audio, image, video or zip, we're done.
             if (
                 strpos($mime_type, 'audio') !== false
@@ -293,7 +337,7 @@ class MediaThumbnails extends CMSPlugin implements SubscriberInterface
                 return;
             }
 
-            $img_filepath = $this->generateThumbnail($full_path);
+            $img_filepath = $this->generateThumbnail($tmp_filepath);
 
         }
 
@@ -322,9 +366,9 @@ class MediaThumbnails extends CMSPlugin implements SubscriberInterface
         $media_files_path = ComponentHelper::getParams('com_media')->get('file_path', 'files');
         $root_files_path = JPATH_ROOT .'/' . $media_files_path;
 
-        $full_path = $root_files_path . $object->path;
+        $tmp_filepath = $root_files_path . $object->path;
 
-        $preview_file = $full_path . '.png';
+        $preview_file = $tmp_filepath . '.png';
         if (file_exists($preview_file)) {
             File::delete($preview_file);
         }
